@@ -7,4 +7,8 @@
     owner: root
     group: root
     mode: "0644"
+    # A new file otherwise keeps the label of Ansible's temp file (user_home_t), which
+    # a running Traefik container cannot read until a restart relabels its mount.
+    setype: container_file_t
+    selevel: s0
   # Traefik hot-reloads the directory; no Traefik restart required.
