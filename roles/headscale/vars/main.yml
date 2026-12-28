@@ -2,6 +2,7 @@
 # Internal, non-overridable constants.
 
 headscale_service: headscale
+headscale_image_ref: "{{ headscale_image }}:{{ headscale_version }}@{{ headscale_digest }}"
 headscale_quadlet_dir: /etc/containers/systemd
 headscale_container_config_dir: /etc/headscale
 headscale_container_data_dir: /var/lib/headscale

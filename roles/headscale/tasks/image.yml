@@ -3,6 +3,24 @@
   become: true
   containers.podman.podman_image:
     name: "{{ headscale_image }}"
-    tag: "{{ headscale_version }}"
+    tag: "{{ headscale_digest }}"
     state: present
     force: false
+
+- name: Image — read the version inside the pinned image
+  become: true
+  ansible.builtin.command: >-
+    podman run --rm --network none --pull never {{ headscale_image }}@{{ headscale_digest }} version
+  register: headscale_image_reported_version
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Image — assert the digest belongs to headscale_version
+  ansible.builtin.assert:
+    that:
+      - headscale_image_reported_version.stdout is search('version v' ~ (headscale_version | regex_escape) ~ '(\s|$)')
+    fail_msg: >-
+      headscale_digest is not the image of headscale_version {{ headscale_version }}.
+      The image reports: {{ headscale_image_reported_version.stdout_lines | default([]) | first | default('nothing') }}.
+      Set both variables, see "Upgrades" in README.md. The running service was not touched.
+  when: not ansible_check_mode

@@ -32,10 +32,10 @@
 
 - name: Record the prior known-good headscale image (rollback anchor)
   ansible.builtin.set_fact:
-    # FULL image reference, used verbatim to roll back (see the rescue below) so
-    # a revert is correct whether headscale is tag-pinned (repo:tag) or ever
-    # digest-pinned (repo@sha256:...). Re-deriving a bare tag by regex would strip
-    # a digest to naked hex and render an invalid Image=.
+    # FULL image reference, used verbatim to roll back (see the rescue below).
+    # Podman reports a digest-pinned container as repo@sha256:..., without the tag.
+    # Re-deriving a bare tag by regex would strip a digest to naked hex and render
+    # an invalid Image=.
     headscale_prior_image_ref: >-
       {{ (headscale_running_image.stdout | trim)
          if (headscale_running_image.rc == 0
@@ -158,12 +158,13 @@
     - name: Rollback — no known-good prior image to fall back to
       when: >-
         headscale_prior_image_ref | length == 0
-        or headscale_prior_image_ref == (headscale_image ~ ':' ~ headscale_version)
+        or headscale_prior_image_ref in [headscale_image ~ '@' ~ headscale_digest,
+                                         headscale_image ~ ':' ~ headscale_version]
       ansible.builtin.fail:
         msg: >-
           Headscale deploy FAILED verification and there is no distinct prior
           image to roll back to (prior='{{ headscale_prior_image_ref }}',
-          target='{{ headscale_image }}:{{ headscale_version }}'). Headscale may be
+          target='{{ headscale_image_ref }}'). Headscale may be
           DOWN — investigate now: journalctl -u headscale; podman logs headscale.
 
     - name: Rollback — pin the Quadlet back to the prior known-good image

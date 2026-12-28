@@ -45,12 +45,16 @@ done
 #            new minors/majors surfaced for manual review (migration risk).
 #   latest — calver/static asset (no schema, no migration); auto = newest.
 # version_var holds a BARE version string in defaults (image repo is separate).
+# digest_var is the index digest of that version. The two always move together,
+# because Podman pulls by the digest and ignores the tag.
 #
 # headscale-ui is intentionally absent: its headscale_ui_* defaults are unused
 # scaffolding (no task/template consumes them, no quadlet installed). Add it
 # back here with track_mode=latest only once the role actually deploys it.
 declare -A GH_REPO=(     [headscale]="juanfont/headscale" )
 declare -A VERSION_VAR=( [headscale]="headscale_version" )
+declare -A DIGEST_VAR=(  [headscale]="headscale_digest" )
+declare -A IMAGE_VAR=(   [headscale]="headscale_image" )
 declare -A TRACK_MODE=(  [headscale]="minor" )
 COMPONENTS=(headscale)
 
@@ -81,6 +85,13 @@ set_pin() {
     fi
 }
 
+# The index digest that repo:version points at in the registry.
+resolve_digest() {
+    local digest
+    digest=$(retry skopeo inspect --format '{{.Digest}}' "docker://$(get_pin "$1"):$2" 2>/dev/null) || return 1
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] && echo "$digest"
+}
+
 # Anchored track regex for a minor line: "0.28.0" → ^0\.28\.
 track_regex() { local mm; mm=$(echo "$1" | grep -oE '^[0-9]+\.[0-9]+'); printf '^%s\\.' "${mm//./\\.}"; }
 
@@ -88,7 +99,7 @@ track_regex() { local mm; mm=$(echo "$1" | grep -oE '^[0-9]+\.[0-9]+'); printf '
 ver_gt() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$2" "$1" | sort -rV | head -1)" == "$1" ]]; }
 
 # ── Preflight ──────────────────────────────────────────────
-for t in gh jq ansible-playbook; do
+for t in gh jq skopeo ansible-playbook; do
     command -v "$t" >/dev/null || { echo "ERROR: missing required tool: $t" >&2; exit 2; }
 done
 [[ -f "$DEFAULTS_FILE" ]] || { echo "ERROR: defaults not found: $DEFAULTS_FILE" >&2; exit 2; }
@@ -135,8 +146,9 @@ if $review_any; then
         [[ -z "${REVIEW[$c]:-}" ]] && continue
         echo "  $c ${CUR[$c]} → ${REVIEW[$c]}"
         echo "    Notes: https://github.com/${GH_REPO[$c]}/releases/tag/v${REVIEW[$c]}"
-        echo "    Apply: back up the DB, read the notes, then bump ${VERSION_VAR[$c]} and run"
-        echo "           ansible-playbook site.yml && ansible-playbook verify.yml"
+        echo "    Apply: back up the DB, read the notes, then set ${VERSION_VAR[$c]} and"
+        echo "           ${DIGEST_VAR[$c]}: $(resolve_digest "${IMAGE_VAR[$c]}" "${REVIEW[$c]}" || echo '(registry lookup failed)')"
+        echo "           and run ansible-playbook site.yml && ansible-playbook verify.yml"
     done
 fi
 
@@ -162,6 +174,14 @@ fi
 # in one deploy, gated by one verify, rolled back together on failure.
 cd "$REPO_DIR"
 
+declare -A NEW_DIGEST
+for c in "${TO_APPLY[@]}"; do
+    NEW_DIGEST[$c]=$(resolve_digest "${IMAGE_VAR[$c]}" "${AUTO[$c]}") || {
+        echo "ERROR: no digest for $c ${AUTO[$c]} from the registry. Nothing was changed." >&2
+        exit 1
+    }
+done
+
 # Best-effort DB snapshot before touching headscale itself. Cheap insurance;
 # even a patch deploy restarts the container and replays any pending migration.
 if printf '%s\n' "${TO_APPLY[@]}" | grep -qx headscale; then
@@ -176,16 +196,21 @@ if printf '%s\n' "${TO_APPLY[@]}" | grep -qx headscale; then
     fi
 fi
 
-declare -A ORIG
+declare -A ORIG ORIG_DIGEST
 for c in "${TO_APPLY[@]}"; do
     ORIG[$c]="${CUR[$c]}"
-    echo "Bumping ${VERSION_VAR[$c]}: ${CUR[$c]} → ${AUTO[$c]}"
+    ORIG_DIGEST[$c]=$(get_pin "${DIGEST_VAR[$c]}")
+    echo "Bumping ${VERSION_VAR[$c]}: ${CUR[$c]} → ${AUTO[$c]} (${NEW_DIGEST[$c]})"
     set_pin "${VERSION_VAR[$c]}" "${AUTO[$c]}"
+    set_pin "${DIGEST_VAR[$c]}" "${NEW_DIGEST[$c]}"
 done
 
 rollback() {
     echo "Rolling back pins and redeploying previous version(s)..." >&2
-    for c in "${TO_APPLY[@]}"; do set_pin "${VERSION_VAR[$c]}" "${ORIG[$c]}" || true; done
+    for c in "${TO_APPLY[@]}"; do
+        set_pin "${VERSION_VAR[$c]}" "${ORIG[$c]}" || true
+        set_pin "${DIGEST_VAR[$c]}" "${ORIG_DIGEST[$c]}" || true
+    done
     ansible-playbook site.yml >/dev/null 2>&1 || echo "WARNING: rollback redeploy reported errors — check the host." >&2
 }
 

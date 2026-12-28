@@ -12,12 +12,14 @@
       - headscale_traefik_dynamic_dir | length > 0
       - headscale_admin_user | length > 0
       - headscale_admin_user is match('^[A-Za-z0-9_-]+$')
+      - headscale_digest is match('^sha256:[0-9a-f]{64}$')
     fail_msg: >-
       One or more required variables are unset or invalid.
       Set headscale_server_url (must start with https://), headscale_domain,
       headscale_dns_magic_domain, headscale_host_ip, headscale_traefik_dynamic_dir,
       and headscale_admin_user (alphanumeric/dash/underscore, no '@')
-      in group_vars/all/vars.yml.
+      in group_vars/all/vars.yml. headscale_digest must be sha256: and 64 hex
+      characters.
 
 - name: Preflight — assert Traefik dynamic config directory exists
   ansible.builtin.stat:

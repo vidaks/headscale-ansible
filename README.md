@@ -170,6 +170,7 @@ Authoritative defaults and descriptions are documented in [defaults/main.yml](ro
 | Variable | Default | Description |
 |---|---|---|
 | `headscale_version` | `0.29.3` | Container image tag. |
+| `headscale_digest` | index digest of that tag | Podman pulls by this digest and ignores the tag. |
 | `headscale_image` | `ghcr.io/juanfont/headscale` | Container image repository. |
 | `headscale_host_port` | `8080` | Port published on `headscale_host_ip`. |
 | `headscale_metrics_host_port` | `9091` | Prometheus metrics port bound to `127.0.0.1`. |
@@ -191,7 +192,7 @@ Playbook execution manages service updates safely:
 2. Creates an online SQLite database backup before pulling new image versions.
 3. Renders updated configuration and restarts the container unit.
 4. Executes internal and external health checks.
-5. If health checks fail, the rescue block restores the previous image tag, restarts the service, and reports the error.
+5. If health checks fail, the rescue block restores the previous image, restarts the service, and reports the error.
 
 ## Self-Healing Watchdog
 
@@ -218,7 +219,7 @@ scripts/headscale-upgrade.sh           # Check available versions
 scripts/headscale-upgrade.sh --apply   # Apply verified patch updates
 ```
 
-Because Headscale database migrations are forward-only, minor and major updates require manual verification. Review upstream release notes, create a database snapshot, update `headscale_version`, and run the deployment loop.
+Because Headscale database migrations are forward-only, minor and major updates require manual verification. Review upstream release notes, create a database snapshot, update `headscale_version` and `headscale_digest`, and run the deployment loop. The upgrade script prints the digest of the new version. You can also read it with `skopeo inspect --format '{{.Digest}}' docker://ghcr.io/juanfont/headscale:<version>`. The role stops before it touches the running service when the version and the digest do not match.
 
 ## Verification
 

@@ -1,7 +1,10 @@
 ---
 # Tunables for the headscale role with secure defaults.
 
+# Change the version and the digest together: Podman pulls by the digest and
+# ignores the tag. scripts/headscale-upgrade.sh sets both.
 headscale_version: "0.29.9"
+headscale_digest: "sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8"
 headscale_image: "ghcr.io/juanfont/headscale"
 
 # Required settings: set in group_vars/all/vars.yml (gitignored).
