@@ -219,7 +219,9 @@ scripts/headscale-upgrade.sh           # Check available versions
 scripts/headscale-upgrade.sh --apply   # Apply verified patch updates
 ```
 
-Because Headscale database migrations are forward-only, minor and major updates require manual verification. Review upstream release notes, create a database snapshot, update `headscale_version` and `headscale_digest`, and run the deployment loop. The upgrade script prints the digest of the new version. You can also read it with `skopeo inspect --format '{{.Digest}}' docker://ghcr.io/juanfont/headscale:<version>`. The role stops before it touches the running service when the version and the digest do not match.
+A new image waits 7 days from the first daily check that saw its digest, and `--apply` scans it for malware advisories before the pin moves. A scan that cannot finish stops the upgrade. `--skip-wait` skips the wait, not the scan: use it only for a security fix that an independent advisory confirms. The wait and the scan come from `scripts/release-gate.sh` in the plexarr repository. The daily check there also runs this script with `--json`, because the days count only when something looks up the digest each day. The script uses `../plexarr/scripts/release-gate.sh`. Set `RELEASE_GATE` to the path of that file when it is somewhere else. The Ansible role does not use `release-gate.sh`.
+
+Because Headscale database migrations are forward-only, minor and major updates require manual verification. Review upstream release notes, create a database snapshot, and run `scripts/headscale-upgrade.sh --check <version>`. The script enforces the same wait and scan, and prints `headscale_version` and `headscale_digest` for the new version. Update both, and run the deployment loop. The role stops before it touches the running service when the version and the digest do not match.
 
 ## Verification
 
