@@ -10,7 +10,9 @@
 - name: Image — read the version inside the pinned image
   become: true
   ansible.builtin.command: >-
-    podman run --rm --network none --pull never {{ headscale_image }}@{{ headscale_digest }} version
+    podman run --rm --network none --pull never --read-only --cap-drop all
+    --security-opt no-new-privileges --user {{ headscale_container_uid }}:{{ headscale_container_gid }}
+    {{ headscale_image }}@{{ headscale_digest }} version
   register: headscale_image_reported_version
   changed_when: false
   when: not ansible_check_mode
