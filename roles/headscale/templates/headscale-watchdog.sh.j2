@@ -1,20 +1,15 @@
 #!/bin/bash
-# headscale-watchdog.sh — autonomous on-host self-heal for headscale reachability.
-# Deployed by Ansible (headscale role), triggered by headscale-watchdog.timer.
+# headscale-watchdog.sh — repair Headscale reachability from the host itself.
+# Inputs:  none (the settings below come from the headscale role)
+# Outputs: journal (tag headscale-watchdog), mail and NOTIFY_BIN alerts, $STATE_FILE
+# Exits:   0 on every handled path
 #
-# WHY THIS EXISTS: SSH to this host is tailnet-only (trusted firewalld zone =
-# tailscale0 + LAN); the tailnet needs headscale. If an upgrade/restart breaks
-# headscale while the operator is off-LAN, recovery would need SSH -> tailnet ->
-# headscale (circular). So this on-host actor is the ONLY thing that can recover
-# it without the operator reaching the box.
-#
-# DETERMINISTIC ONLY. No LLM/API call: the watchdog fires precisely when the
-# network is broken, so anything that needs the network to run is worthless here.
-#
-# Managed by Ansible — do not edit on the host.
+# Remote access goes through the tailnet, which needs Headscale, so nothing outside the host
+# can repair it. Never add a step that needs the network: this runs when the network is down.
+# Managed by Ansible (headscale role).
 set -uo pipefail
 
-# ── Config (rendered) ────────────────────────────────────────────────
+# ── Config ──
 EXTERNAL_URL="{{ headscale_server_url }}/health"
 HEADSCALE_CTR="headscale"
 TRAEFIK_CTR="{{ headscale_watchdog_traefik_container }}"
@@ -40,37 +35,25 @@ STATE_DIR="/var/lib/headscale-watchdog"
 STATE_FILE="$STATE_DIR/state.json"
 HOSTNAME_S="$(hostname -s 2>/dev/null || echo host)"
 ALERT_DEDUP_WINDOW={{ headscale_watchdog_alert_dedup_window }}
-# Host portion of EXTERNAL_URL (no scheme/port/path) — for the local differential
-# probe below. Rendered once from the same source of truth as the external probe.
+# For the local probe below.
 PROBE_FQDN="$(printf '%s' "$EXTERNAL_URL" | sed -E 's#^[a-z]+://([^/:]+).*#\1#')"
 
 log() { logger -t headscale-watchdog -- "$*"; echo "[headscale-watchdog] $*" >&2; }
 
-# Bound every podman/nsenter call. A hung podman daemon or netns op must NOT
-# wedge this oneshot — a wedged run blocks the next timer fire, so the watchdog
-# would silently die exactly when it's needed. TimeoutStartSec in the .service is
-# the universal backstop; these fast-fail so RECOVERY can proceed instead of
-# waiting the whole start-timeout out.
+# A hung podman or nsenter call would block this run and every later timer run.
 PODMAN()  { timeout 15 podman "$@"; }
 NSENTER() { timeout 10 nsenter "$@"; }
 
-# ── Probes ───────────────────────────────────────────────────────────
-# External end-to-end probe. Echoes curl's exit code (0 = HTTP 2xx/3xx health OK).
+# ── Probes ──
+# Prints curl's exit code.
 probe_external() {
     curl -fsS -o /dev/null --max-time "$PROBE_TIMEOUT" "$EXTERNAL_URL" >/dev/null 2>&1
     echo $?
 }
 
-# Locally-originated probe of Traefik's OWN https entrypoint, pinned to the host's
-# published port (SERVER_IP:443) with correct SNI via --resolve (so sniStrict still
-# matches). Locally-generated traffic traverses netavark's OUTPUT DNAT, so this
-# DIES exactly when a firewalld reload wipes the published-port rules (our layer —
-# rung 1 repairs it) but SUCCEEDS during a true WAN/uplink outage (the packet never
-# leaves the box). It is what distinguishes "netavark/proxy rules wiped" (local
-# also transport-fails → repair) from "ISP down" (local still 200 → alert only) —
-# the two are indistinguishable to the external probe alone, and the old WAN-excuse
-# would have suppressed rung 1 in the netavark-wipe family. Returns 0 on HTTP
-# 2xx/3xx.
+# Probes the published port on this host, with the right SNI. Local traffic passes netavark's
+# OUTPUT DNAT, so this fails when a firewalld reload wiped the published-port rules, and
+# succeeds when only the WAN is down. The external probe cannot tell the two apart.
 LOCAL_CODE=0
 probe_local_ok() {
     curl -fsS -o /dev/null --max-time "$PROBE_TIMEOUT" \
@@ -79,8 +62,7 @@ probe_local_ok() {
     return "$LOCAL_CODE"
 }
 
-# curl SSL/TLS-family exit codes — a cert/handshake failure, NOT routing.
-# Restarts can't fix these, so we alert and abort the fix ladder.
+# curl exit codes for a TLS or certificate failure, which a restart cannot repair.
 is_tls_error() {
     case "$1" in
         35|51|53|54|58|59|60|64|66|77|80|82|83|90|91) return 0 ;;
@@ -88,15 +70,9 @@ is_tls_error() {
     esac
 }
 
-# curl exit codes where NO HTTP transaction completed — the transport itself
-# failed (6 DNS, 7 connect-refused, 28 timeout). These are the ONLY codes
-# consistent with an upstream/WAN fault, so ONLY these may be excused as "WAN"
-# (= suppress repair). Deliberately EXCLUDES 22: `curl -f` returns 22 on an HTTP
-# 4xx/5xx — e.g. a Traefik 502/504 when it cannot reach the headscale backend.
-# That HTTP error PROVES Traefik answered, so the fault is BEHIND the proxy (our
-# routing / dropped-netavark layer) and MUST run the fix ladder. Excusing a 502
-# as "WAN" was the hole that would leave us locked out in the exact netavark-drop
-# scenario rung 1 (network-reload) repairs.
+# DNS, connect and timeout failures: the only curl codes that a WAN fault explains. Never add
+# 22 (HTTP error): a 502 proves that Traefik answered, so the fault is on this host and the
+# fix ladder must run.
 is_transport_error() {
     case "$1" in
         6|7|28) return 0 ;;
@@ -104,9 +80,8 @@ is_transport_error() {
     esac
 }
 
-# Confirmed failure: probe up to CONFIRM_PROBES times, CONFIRM_GAP apart. Returns
-# 0 (and sets LAST_CODE=0) the instant any probe succeeds (healthy/recovered);
-# otherwise returns 1 with LAST_CODE = the final curl exit code.
+# Returns 0 when every probe failed, with the last curl code in LAST_CODE. Returns 1 as soon
+# as one probe succeeds.
 LAST_CODE=0
 confirmed_failure() {
     local i code
@@ -120,22 +95,17 @@ confirmed_failure() {
 }
 
 headscale_up() {
-    # IP-independent: container running AND its own healthcheck passes. Do NOT
-    # probe the hardcoded LAN IP (a DHCP change would false-positive).
+    # Not a probe of the LAN address, which can change and give a false failure.
     PODMAN ps --filter "name=^${HEADSCALE_CTR}$" --filter status=running -q | grep -q . || return 1
     local st
     st=$(PODMAN inspect --format '{{ "{{" }}.State.Health.Status{{ "}}" }}' "$HEADSCALE_CTR" 2>/dev/null || echo "")
-    # 'starting' = inside HealthStartPeriod (30s); treat as up so Layer A does not
-    # restart a container that is still coming up — the same grace traefik_up
-    # already gives the proxy. A crash-loop still reaches Layer A: HealthOnFailure=stop
-    # stops the container once the check fails past the start period, and the
-    # status query above never runs on a stopped container.
+    # 'starting' counts as up, so a container that is still starting is not restarted. A crash
+    # loop is still found: HealthOnFailure=stop stops the container.
     case "$st" in
         healthy|starting) return 0 ;;
         unhealthy)        return 1 ;;
     esac
-    # Empty status — no healthcheck defined, or none has run yet. Run it on demand
-    # (`podman healthcheck run` reports 0/1 only; it has no 'starting' notion).
+    # Empty status: no health check has run yet.
     PODMAN healthcheck run "$HEADSCALE_CTR" >/dev/null 2>&1
 }
 
@@ -143,14 +113,12 @@ traefik_up() {
     PODMAN ps --filter "name=^${TRAEFIK_CTR}$" --filter status=running -q | grep -q . || return 1
     local st
     st=$(PODMAN inspect --format '{{ "{{" }}.State.Health.Status{{ "}}" }}' "$TRAEFIK_CTR" 2>/dev/null || echo "")
-    # 'starting' = mid-boot; treat as up so the ladder doesn't restart a proxy that
-    # is still coming up. Empty = no healthcheck defined -> treat running as ok.
+    # Empty status: the proxy has no health check.
     [[ "$st" == "healthy" || "$st" == "starting" || -z "$st" ]]
 }
 
-# Does Traefik egress toward the headscale hairpin via the trusted bridge?
-# If yes (+ Traefik healthy) but external is down, the fault is upstream (WAN),
-# not our routing — so we must NOT restart anything.
+# True when Traefik reaches the host through the trusted bridge. Then a healthy proxy with a
+# failing external probe points to the WAN.
 egress_trusted() {
     local pid route
     pid=$(PODMAN inspect --format '{{ "{{" }}.State.Pid{{ "}}" }}' "$TRAEFIK_CTR" 2>/dev/null || echo "")
@@ -159,14 +127,10 @@ egress_trusted() {
     [[ "$route" == *"via ${TRUSTED_GW} "* ]]
 }
 
-# Host network guard: does the host still hold SERVER_IP and an IPv4 default
-# route? Both probes assume it. The local probe pins SERVER_IP with --resolve, so
-# when the address itself is gone it transport-fails exactly like a wiped netavark
-# table, and the ladder then SIGKILLs Traefik and crash-loops headscale on
-# "bind: cannot assign requested address". Measured 2026-09-30: a router reboot
-# dropped the DHCP lease for 3 minutes and the ladder ran in the middle of it.
-# No container restart can put a host address back, so the only correct action
-# is to stand down until the next fire. Sets HOST_NET_WHY for the alert.
+# Both probes need SERVER_IP on an interface and a default route. Without the address the
+# local probe fails as if the netavark rules were wiped, and the ladder would restart
+# Traefik and leave headscale failing on bind. A restart cannot bring an address back.
+# Sets HOST_NET_WHY for the alert.
 HOST_NET_WHY=""
 host_net_ok() {
     if ! timeout 5 ip -4 -o addr show to "$SERVER_IP" 2>/dev/null | grep -q .; then
@@ -180,22 +144,18 @@ host_net_ok() {
     return 0
 }
 
-# ── Deploy-collision guard ───────────────────────────────────────────
+# ── Deploy lock ──
 deploy_active() {
     [[ -f "$DEPLOY_LOCK" ]] || return 1
     local age now mt
     now=$(date +%s); mt=$(stat -c %Y "$DEPLOY_LOCK" 2>/dev/null || echo 0)
     age=$(( now - mt ))
-    (( age <= DEPLOY_LOCK_MAX_AGE ))   # fresh lock = active deploy; stale = ignore
+    (( age <= DEPLOY_LOCK_MAX_AGE ))
 }
 
-# ── Anti-thrash state (rolling repair window) ────────────────────────
-# The backoff is only as trustworthy as this file. A silently-corrupted state
-# file (partial write, disk-full) would make the readers fall back to 0, so
-# backoff would never engage and the ladder could thrash. So validate-or-reset on
-# every write and verify the write actually landed. RESET, never abort: a broken
-# counter must not DISABLE recovery — losing some backoff history is safe, losing
-# the ability to restart headscale when locked out is not.
+# ── Repair history ──
+# An unreadable state file reads as 0 repairs, which turns the backoff off. It is reset and
+# never causes an exit: lost history is acceptable, a disabled repair is not.
 state_valid() { jq -e . "$STATE_FILE" >/dev/null 2>&1; }
 ensure_state() {
     mkdir -p "$STATE_DIR"
@@ -220,17 +180,14 @@ record_repair() {
         "$STATE_FILE" > "${STATE_FILE}.tmp" 2>/dev/null && [[ -s "${STATE_FILE}.tmp" ]]; then
         mv "${STATE_FILE}.tmp" "$STATE_FILE"
     else
-        # jq failed or produced nothing — don't leave the counter unwritten (that
-        # would silently defeat backoff). Reset to a single-entry history so this
-        # very repair still counts.
+        # Keep this repair in the count.
         rm -f "${STATE_FILE}.tmp"
         log "state write failed — resetting repair history (this repair still counted)"
         echo "{\"repairs\":[$now]}" > "$STATE_FILE"
     fi
 }
 
-# In backoff (too many recent repairs) we still probe + alert every interval but
-# only ATTEMPT a repair once per BACKOFF_INTERVAL — no hammering restarts.
+# After REPAIR_CAP repairs in the window, allow one per BACKOFF_INTERVAL.
 repair_allowed() {
     local n last now
     n=$(repairs_in_window)
@@ -239,12 +196,9 @@ repair_allowed() {
     (( now - last >= BACKOFF_INTERVAL ))
 }
 
-# ── Alerting (best-effort; journal is the durable local record) ──────
-# Push-channel dedup: the journal ALWAYS records every alert, but a multi-hour
-# outage must not push an email/ntfy every 2 minutes — alert fatigue is fatal for a
-# lockout tool, and queued mail floods on recovery. Recovery alerts (✅) always
-# push; a repeating outage CLASS (subject minus its "— host" suffix) pushes at most
-# once per ALERT_DEDUP_WINDOW. State lives in the existing state.json.
+# ── Alerts ──
+# The journal gets every alert. Mail and NOTIFY_BIN get each class (the subject without the
+# host) once per ALERT_DEDUP_WINDOW, and every recovery.
 alert_throttled() {
     local cls="$1" now last
     now=$(date +%s)
@@ -259,69 +213,45 @@ record_alert() {
 }
 alert() {
     local subject="$1" body="$2"
-    log "ALERT: ${subject} :: ${body}"   # journal: durable local record, always
-    # Time-bounded pushes: a slow/hung MTA or ntfy endpoint must not wedge the
-    # oneshot (see the PODMAN/NSENTER note). Deduped per class except recovery.
-    local cls="${subject% — *}"          # strip the trailing " — host" -> stable class
+    log "ALERT: ${subject} :: ${body}"
+    local cls="${subject% — *}"
     case "$subject" in
-        *✅*) : ;;                          # recovery — always push
+        *✅*) : ;;
         *) if alert_throttled "$cls"; then return 0; fi; record_alert "$cls" ;;
     esac
     [[ -n "$ALERT_EMAIL" ]] && printf '%b\n' "$body" | timeout 20 mail -s "$subject" "$ALERT_EMAIL" 2>/dev/null || true
     [[ -x "$NOTIFY_BIN" ]] && timeout 20 "$NOTIFY_BIN" --title "$subject" --priority high --tags warning "$body" 2>/dev/null || true
 }
 
-# Restart a systemd unit, clearing a tripped start-limit first. A fail-to-start
-# loop (RestartSec + fast failure) trips StartLimitBurst in ~2-3 min, after which
-# systemd REJECTS every restart ("start request repeated too quickly") until
-# reset-failed — otherwise the watchdog's restart rungs can never recover a unit
-# whose original fault has since cleared (e.g. a boot-order transient where /mnt
-# mounted late). Bounded so a wedged restart can't hang the oneshot.
+# reset-failed first: after StartLimitBurst systemd refuses every restart, also when the
+# original fault is gone.
 svc_restart() {
     local unit="$1"
     systemctl reset-failed "$unit" 2>/dev/null || true
     timeout 90 systemctl restart "$unit"
 }
 
-# ── Fix ladder ───────────────────────────────────────────────────────
-# Probe external health until it returns or the settle budget expires. A repair
-# step that restarts a service cannot be judged by one probe: a Quadlet unit
-# reports started at conmon-start, not app-ready, which is why verify.yml waits
-# retries: 12 / delay: 5 for the same signal. A single probe at 5s ends the rung
-# on a restart that is still succeeding, and the next timer fire then restarts an
-# already-recovering container (observed 2026-07-23).
-# Deadline-based: one probe may overrun the budget by at most PROBE_TIMEOUT, so
-# the worst case stays computable for TimeoutStartSec.
+# ── Fix ladder ──
+# Probes until external health returns or the budget ends. One probe is not enough: systemd
+# reports the unit started before Headscale is ready, and the next timer run would restart a
+# container that is recovering. The budget can overrun by one PROBE_TIMEOUT.
 settle_probe() {
     local budget="$1" deadline
     deadline=$(( $(date +%s) + budget ))
     while :; do
         [[ "$(probe_external)" == "0" ]] && return 0
-        # Re-check the deploy sentinel on every iteration, not just once before
-        # the action: a settle budget is long enough for a deploy to start inside
-        # it, and that deploy now OWNS headscale. Stand down completely (exit 0),
-        # the same contract try_step uses. The Layer A path has no later rung to
-        # catch the lock, so without this a deploy that starts mid-settle ends in
-        # a false "headscale DOWN" alert.
+        # A deploy can start during the wait, and then it owns headscale.
         if deploy_active; then log "deploy in progress — standing down mid-settle"; exit 0; fi
         (( $(date +%s) + SETTLE_GAP >= deadline )) && return 1
         sleep "$SETTLE_GAP"
     done
 }
 
-# Each rung: bail if a deploy grabbed the lock (TOCTOU close), run the action,
-# then probe until its settle budget expires. Return 0 the instant external
-# recovers.
 STEPS_TAKEN=""
 try_step() {
     local name="$1" budget="$2"; shift 2
-    # A deploy that just grabbed the lock now OWNS headscale — stand down cleanly
-    # and COMPLETELY (exit 0, not `return 2`). Returning 2 read as false by the
-    # caller, which would fall through the whole ladder to a bogus "repairs
-    # exhausted" DOWN alert while STEPS_TAKEN stayed empty.
+    # Exit, not return: a return would run the rest of the ladder and end in a false DOWN alert.
     if deploy_active; then log "deploy in progress — standing down at '$name'"; exit 0; fi
-    # Same for the host address: a lease lost mid-ladder turns the next rung into
-    # the bind crash-loop the guard in main() exists to prevent.
     if ! host_net_ok; then log "host network down (${HOST_NET_WHY}) — standing down at '$name'"; exit 0; fi
     log "repair: $name"
     STEPS_TAKEN="${STEPS_TAKEN}${STEPS_TAKEN:+, }$name"
@@ -330,21 +260,17 @@ try_step() {
 }
 
 run_ladder() {
-    # Re-check for a deploy BEFORE record_repair so the common "a deploy started
-    # between main()'s check and here" race neither burns a backoff slot nor ends
-    # in a false DOWN alert — just defer, the deploy owns it.
+    # Before record_repair, so a deploy that just started does not use up a repair.
     if deploy_active; then log "deploy in progress — deferring fix ladder"; exit 0; fi
     record_repair
-    # Rung 1: re-add netavark rules a firewalld reload may have dropped. Scoped
-    # to the two affected containers, never --all (would flap all containers).
+    # A firewalld reload can drop the netavark rules. Never use --all: it interrupts every
+    # container.
     # shellcheck disable=SC2086
     if try_step "network-reload ($RELOAD_CTRS)" "$SETTLE_RELOAD" PODMAN network reload $RELOAD_CTRS; then
         alert "✅ headscale recovered — ${HOSTNAME_S}" "External health restored after: ${STEPS_TAKEN}."; return 0
     fi
-    # Rung 2: restart Traefik (brief all-services blip). Safe ONLY when Traefik's
-    # plugins are LOCAL (vendored) — a remote plugin would re-fetch from
-    # plugins.traefik.io mid-outage and 404 everything. Gated by a flag. Bounded
-    # so a wedged restart can't hang the oneshot past the next timer fire.
+    # Safe only with local Traefik plugins: a remote plugin cannot be fetched during an
+    # outage, and then every route returns 404.
     if [[ "$TRAEFIK_RESTART_ENABLED" == "1" ]]; then
         if try_step "restart-traefik" "$SETTLE_TRAEFIK" svc_restart "${TRAEFIK_CTR}.service"; then
             alert "✅ headscale recovered — ${HOSTNAME_S}" "External health restored after: ${STEPS_TAKEN}."; return 0
@@ -352,22 +278,20 @@ run_ladder() {
     else
         log "traefik-restart rung DISABLED (headscale_watchdog_traefik_restart_enabled=false)"
     fi
-    # Rung 3: full cycle.
     if try_step "restart-headscale" "$SETTLE_HEADSCALE" timeout 90 systemctl restart "${HEADSCALE_CTR}.service"; then
         alert "✅ headscale recovered — ${HOSTNAME_S}" "External health restored after: ${STEPS_TAKEN}."; return 0
     fi
     return 1
 }
 
-# ── Main ─────────────────────────────────────────────────────────────
+# ── Main ──
 main() {
-    ensure_state   # mkdir + validate/reset a corrupt state file up front
+    ensure_state
 
     if ! confirmed_failure; then
-        exit 0   # healthy (or recovered on the confirm probe)
+        exit 0
     fi
 
-    # Persistent external failure. Classify before acting.
     if is_tls_error "$LAST_CODE"; then
         alert "⚠️ headscale TLS/cert failure — ${HOSTNAME_S}" \
             "External probe to ${EXTERNAL_URL} failed with curl code ${LAST_CODE} (TLS/handshake). A restart cannot fix a cert; check ACME/cert renewal. Fix ladder NOT run."
@@ -379,17 +303,14 @@ main() {
         exit 0
     fi
 
-    # Host network guard, ahead of BOTH layers: a headscale restart with no host
-    # address fails on bind and trips StartLimitBurst, and the ladder cannot tell
-    # a missing address from a wiped netavark table. Stand down; the next fire
-    # re-evaluates, and Layer A's svc_restart clears any tripped start-limit then.
+    # Before both repair paths: without the host address a restart fails on bind.
     if ! host_net_ok; then
         alert "⚠️ headscale unreachable — host network down — ${HOSTNAME_S}" \
             "External ${EXTERNAL_URL} down (curl ${LAST_CODE}) and the host itself has no usable network: ${HOST_NET_WHY}. A DHCP lease or link loss, not our layer — NOT restarting anything (a container restart cannot assign a host address). The watchdog resumes on its own once the address is back. journalctl -u NetworkManager."
         exit 0
     fi
 
-    # Layer A: is headscale itself down?
+    # Headscale itself is down.
     if ! headscale_up; then
         log "headscale container unhealthy/stopped — restarting it"
         if ! repair_allowed; then
@@ -397,8 +318,6 @@ main() {
                 "headscale down again within backoff window ($(repairs_in_window) repairs / ${REPAIR_WINDOW}s). Holding restarts to every ${BACKOFF_INTERVAL}s. Investigate the container (bad image? crash loop?)."
             exit 0
         fi
-        # Re-check for a deploy before recording (mirrors run_ladder): a deploy
-        # that started since main()'s check owns headscale — don't burn a slot.
         if deploy_active; then log "deploy in progress — deferring headscale restart"; exit 0; fi
         record_repair
         if try_step "restart-headscale" "$SETTLE_HEADSCALE" svc_restart "${HEADSCALE_CTR}.service"; then
@@ -410,32 +329,17 @@ main() {
         exit 0
     fi
 
-    # Layer B: headscale up, external down. Our-layer vs WAN/ISP?
-    # ONLY excuse as WAN when the probe failed at the TRANSPORT (curl 6/7/28: no
-    # HTTP response) AND Traefik is healthy AND egressing via the trusted bridge.
-    # An HTTP error (curl 22 = Traefik 502/504, backend unreachable) proves Traefik
-    # answered, so the fault is OUR layer — fall through to the ladder (rung 1 =
-    # network-reload re-adds dropped netavark rules) instead of blaming the WAN.
-    # This is the netavark-drop lockout hole the old unconditional check left open.
+    # Headscale is up, the external probe fails. It is the WAN only when no HTTP response came,
+    # Traefik is healthy on the trusted bridge and the local probe still succeeds.
     if is_transport_error "$LAST_CODE" && traefik_up && egress_trusted; then
-        # Differential probe: a LOCALLY-originated request to Traefik's own entrypoint
-        # traverses netavark's OUTPUT DNAT. If it ALSO transport-fails, the
-        # published-port rules were wiped (the firewalld-reload footgun) — OUR layer,
-        # which rung 1 (network-reload) repairs — so fall through to the ladder
-        # instead of blaming the WAN. Only excuse as WAN when the local probe still
-        # returns 200: the box is serving, so the fault is genuinely upstream and no
-        # restart can fix it. Without this, the most common local failure family was
-        # misfiled as ISP and left unrepaired.
         if probe_local_ok; then
             alert "⚠️ headscale unreachable — likely WAN/ISP — ${HOSTNAME_S}" \
                 "External ${EXTERNAL_URL} down (curl ${LAST_CODE} — transport/connect failure, no HTTP response) but headscale healthy, Traefik healthy, egress to ${SERVER_IP} via the trusted bridge (${TRUSTED_GW}), AND a local probe of Traefik's entrypoint still returns 200. The box is serving; the fault is upstream (uplink/DNS/router) — NOT restarting anything (a restart can't fix an ISP outage)."
             exit 0
         fi
         log "external transport-failed (curl ${LAST_CODE}) AND the local entrypoint probe also failed (curl ${LOCAL_CODE}) — published-port/netavark rules look wiped (our layer), running fix ladder"
-        # fall through to the ladder below (do NOT exit)
     fi
 
-    # Our proxy/routing layer is the fault (the 2026-07-01 incident class).
     if ! repair_allowed; then
         alert "⚠️ headscale flapping — ${HOSTNAME_S}" \
             "Proxy/routing repair suppressed by backoff ($(repairs_in_window) repairs / ${REPAIR_WINDOW}s). Still probing+alerting every interval; next repair attempt allowed after ${BACKOFF_INTERVAL}s since the last. Investigate Traefik/routing."

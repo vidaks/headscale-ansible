@@ -1,10 +1,3 @@
 ---
-# INTENTIONALLY EMPTY. Headscale's restart is NOT a handler.
-#
-# A handler restart fires during `meta: flush_handlers`, and a handler that fails
-# (e.g. the new image won't start) aborts the play WITHOUT triggering the
-# rollback rescue in tasks/main.yml — so a fail-to-start upgrade would strand
-# headscale on the broken image with no auto-recovery (proven by a hello-world
-# fault-injection test: rescued=0). The restart is therefore an EXPLICIT,
-# change-gated, rescuable task inside the verify block in tasks/main.yml. Do NOT
-# reintroduce a `notify: Restart headscale` handler here.
+# Empty on purpose. Never add a restart handler: a handler that fails in flush_handlers
+# skips the rollback rescue in tasks/main.yml.

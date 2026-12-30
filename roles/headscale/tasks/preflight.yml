@@ -1,6 +1,4 @@
 ---
-# Validate inputs and snapshot host state that must not be disturbed.
-
 - name: Preflight — assert required variables are set
   ansible.builtin.assert:
     that:
@@ -53,9 +51,6 @@
       headscale_host_ip '{{ headscale_host_ip }}' is not assigned to any interface
       on this host. Update group_vars/all/vars.yml.
 
-# The Quadlet PublishPort and the firewall mangle rule are both IPv4-only by
-# design. An IPv6 headscale_host_ip would silently bypass the LAN-isolation
-# rule, so we refuse to apply if it isn't a dotted-quad IPv4 literal.
 - name: Preflight — assert headscale_host_ip is IPv4
   ansible.builtin.assert:
     that:

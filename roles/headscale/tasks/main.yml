@@ -3,10 +3,8 @@
   ansible.builtin.import_tasks: preflight.yml
   tags: [headscale, preflight]
 
-# jq: the watchdog's anti-thrash state machine reads/writes state.json at RUNTIME —
-# without it repairs_in_window silently returns 0, backoff never engages, and a
-# persistent fault thrash-restarts every interval. sqlite: consistent DB snapshots
-# for the rollback insurance in the block below. Both idempotent.
+# Without jq the watchdog reads its repair history as 0, so its backoff never starts.
+# sqlite takes the database snapshot below.
 - name: Install watchdog + rollback host dependencies
   become: true
   ansible.builtin.dnf:
@@ -16,11 +14,8 @@
     state: present
   tags: [headscale, install, packages]
 
-# Capture the currently-running image tag BEFORE we pull/deploy the new one, so
-# a version bump that fails verification can auto-roll-back to the known-good
-# tag. The watchdog can restart headscale but cannot downgrade a broken image —
-# this closes that gap. Empty on a fresh install (no prior) → rollback is a
-# no-op and a bad first deploy just fails loudly.
+# The watchdog can restart Headscale but cannot replace a bad image, so the rescue below
+# needs the running image. Empty on a first install: then there is nothing to roll back to.
 - name: Capture the currently-running headscale image tag (rollback anchor)
   become: true
   ansible.builtin.command: podman inspect --type container headscale --format '{% raw %}{{.ImageName}}{% endraw %}'
@@ -32,17 +27,14 @@
 
 - name: Record the prior known-good headscale image (rollback anchor)
   ansible.builtin.set_fact:
-    # FULL image reference, used verbatim to roll back (see the rescue below).
-    # Podman reports a digest-pinned container as repo@sha256:..., without the tag.
-    # Re-deriving a bare tag by regex would strip a digest to naked hex and render
-    # an invalid Image=.
+    # Used verbatim for the rollback. Podman reports a digest-pinned image as
+    # repo@sha256:..., so a tag taken out of it would give an invalid Image=.
     headscale_prior_image_ref: >-
       {{ (headscale_running_image.stdout | trim)
          if (headscale_running_image.rc == 0
              and (headscale_running_image.stdout | default('') | trim) | length > 0)
          else '' }}
-    # Human-readable version for alert/log text ONLY — never used to build Image=.
-    # [:@] so it reads sensibly for a tag or a digest ref.
+    # For messages only, never for Image=.
     headscale_prior_version: >-
       {{ (headscale_running_image.stdout | trim | regex_replace('^.*[:@]', ''))
          if (headscale_running_image.rc == 0
@@ -78,11 +70,8 @@
   ansible.builtin.import_tasks: traefik.yml
   tags: [headscale, traefik]
 
-# Hold the deploy sentinel across the restart + verify so the watchdog defers to
-# this deploy instead of racing it (a version-bump's slow image pull can exceed
-# the watchdog's confirm window). `always` releases it even if verify FAILS —
-# otherwise a failed deploy would suppress the watchdog for the lock's max-age
-# exactly when headscale is down and the watchdog is needed most.
+# The lock makes the watchdog stand down during the restart. `always` removes it, because
+# a lock left by a failed deploy would stop repairs until it reaches its maximum age.
 - name: Restart + verify with the watchdog suppressed
   tags: [headscale, install, configure, verify]
   block:
@@ -100,13 +89,8 @@
         cmd: >-
           sqlite3 {{ headscale_data_dir }}/db.sqlite
           ".backup '{{ headscale_data_dir }}/db.sqlite.pre-upgrade'"
-      # Only when the container image is about to change (a version bump carries
-      # migration risk; a config-only change does not). headscale schema migrations
-      # are forward-only + irreversible, so if a rollback to the prior binary can't
-      # read a forward-migrated DB, THIS consistent hot snapshot (sqlite .backup,
-      # taken while the PRIOR version is still running) is the operator's restore
-      # point — surfaced in the rollback-failed message below. Best-effort: never
-      # block a deploy on a snapshot hiccup.
+      # Migrations are forward-only: this is the restore point when the prior image cannot
+      # read the migrated database. Best effort, a failed snapshot does not stop the deploy.
       when: headscale_quadlet_render is defined and headscale_quadlet_render.changed
       changed_when: false
       failed_when: false
@@ -117,22 +101,13 @@
         name: "{{ headscale_service }}"
         state: restarted
         daemon_reload: true
-      # EXPLICIT task, not `meta: flush_handlers`: a container that fails to START
-      # then surfaces as a RESCUABLE task failure → the rescue below auto-rolls-back.
-      # A handler failure during flush_handlers is NOT caught by rescue (proven by a
-      # hello-world fault-injection test — it aborted upstream of the block with
-      # rescued=0). Gated on a real change so a no-op apply does not restart
-      # (idempotency); the `is defined and` guards keep the register vars safe when
-      # undefined under an odd tag filter. daemon_reload lives HERE only — regenerates the
-      # unit from the rendered .container; putting it on the always-run start task
-      # below would report `changed` every run and break the changed=0 contract.
+      # Never make this a handler: a handler that fails in flush_handlers skips the rescue
+      # below, and the broken image would stay in place.
       when: >-
         (headscale_config_render is defined and headscale_config_render.changed)
         or (headscale_acl_render is defined and headscale_acl_render.changed)
         or (headscale_quadlet_render is defined and headscale_quadlet_render.changed)
-      # In check mode on a fresh host the unit isn't generated yet, so the systemd
-      # module errors on the unknown unit — that must NOT trip the rescue on a dry
-      # run. Real runs keep ignore_errors=false so a genuine fail-to-start rolls back.
+      # In check mode on a new host the unit does not exist yet. That must not start the rescue.
       ignore_errors: "{{ ansible_check_mode }}"
 
     - name: Ensure headscale is enabled and running
@@ -141,19 +116,12 @@
         name: "{{ headscale_service }}"
         state: started
         enabled: true
-      # No daemon_reload here (see above). First install still works: the quadlet
-      # render is `changed`, so the restart task above fires and its daemon_reload
-      # generates + starts the unit; this only enforces enabled + running after.
       ignore_errors: "{{ ansible_check_mode }}"
 
     - name: Verify end state
       ansible.builtin.import_tasks: verify.yml
 
-  # On ANY failure in the block above (notably verify's external-health check),
-  # auto-roll-back to the prior known-good image tag so a bad version bump does
-  # not leave headscale — the operator's remote-access lifeline — down. Then fail
-  # loudly so the operator knows the intended upgrade did not stick. Only runs on
-  # failure, so a healthy deploy is untouched.
+  # Restores the previous image only. A bad config or ACL file stays in place.
   rescue:
     - name: Rollback — no known-good prior image to fall back to
       when: >-
@@ -169,10 +137,8 @@
 
     - name: Rollback — pin the Quadlet back to the prior known-good image
       ansible.builtin.set_fact:
-        # A SEPARATE var (not headscale_version) so the revert still works when the
-        # operator supplied the target via -e: extra-vars outrank set_fact, so
-        # reassigning headscale_version here would silently no-op. The template
-        # prefers headscale_rollback_image when defined.
+        # Not headscale_version: extra vars outrank set_fact, so the rollback would do
+        # nothing when the operator sets the version with -e.
         headscale_rollback_image: "{{ headscale_prior_image_ref }}"
 
     - name: Rollback — re-render the Quadlet at the prior version
@@ -201,11 +167,7 @@
       until: headscale_rollback_verify is succeeded
       retries: 6
       delay: 5
-      # NOT failed_when:false — that makes `until … is succeeded` true on attempt 1,
-      # so the retry loop never runs and the outcome below fires on a single
-      # premature probe (false "still DOWN" ~20s before the prior image is serving).
-      # ignore_errors lets the retries actually run, then still reach the outcome
-      # message if they exhaust.
+      # Not failed_when: false, which makes `until` succeed on the first attempt.
       ignore_errors: true
 
     - name: Rollback — fail loudly with the outcome
@@ -238,10 +200,8 @@
         state: absent
       changed_when: false   # transient operational lock, not config drift
 
-# Watchdog install runs LAST — AFTER headscale is restarted + verified up — so the
-# timer (OnBootSec is already elapsed on a warm host, so it fires as soon as it is
-# started) never probes a not-yet-existing headscale mid-deploy and raises a false
-# "DOWN" alert + burns a repair slot on a fresh install.
+# Last, because the timer fires as soon as it starts on a running host, and during a first
+# install it would report a false outage.
 - name: Deploy self-healing reachability watchdog
   ansible.builtin.import_tasks: watchdog.yml
   tags: [headscale, watchdog]

@@ -18,7 +18,7 @@
     }
   ],
   // Auto-approve advertised routes and exit-node from the operator's account.
-  // Avoids the manual `headscale routes enable` step every time a node
+  // Avoids the manual `headscale nodes approve-routes` step every time a node
   // re-advertises after re-auth or upgrade.
   "autoApprovers": {
     "exitNode": ["{{ headscale_admin_user }}@"],

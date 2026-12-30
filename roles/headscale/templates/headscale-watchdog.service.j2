@@ -1,4 +1,3 @@
-# Headscale reachability watchdog — deterministic on-host self-heal.
 # Managed by Ansible (headscale role).
 [Unit]
 Description=Headscale reachability watchdog (deterministic self-heal)
@@ -7,16 +6,8 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# Runs as root: needs podman (rootful containers), systemctl, nsenter.
 ExecStart=/usr/local/bin/headscale-watchdog.sh
-# Backstop against a wedged run. The script bounds its own podman/nsenter/mail
-# calls with `timeout`, but this catches anything else that could hang (a stuck
-# systemctl job, a kernel-side netns stall): kill the run rather than let a
-# oneshot block every future timer fire — a silently-dead watchdog is the worst
-# outcome for a lockout tool. The value must clear the legitimate worst case —
-# confirm probes plus a three-rung ladder with two 90s bounded restarts and each
-# rung's settle budget — or systemd kills a repair mid-restart. The arithmetic
-# lives next to the budgets in defaults/main.yml; change it there.
+# Last resort for a hung run, which would block every later timer run. The value must exceed
+# the longest repair run: see headscale_watchdog_service_timeout in defaults/main.yml.
 TimeoutStartSec={{ headscale_watchdog_service_timeout }}
-# The script handles its own alerting and exits 0 on every handled path, so a
-# non-zero exit here means the script itself crashed — surface it in the journal.
+# The script exits 0 on every handled path, so a failed unit means the script crashed.

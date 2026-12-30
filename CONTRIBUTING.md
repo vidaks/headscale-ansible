@@ -34,12 +34,11 @@ The second run must report `changed=0`.
 ## Code Style
 
 - Use Fully Qualified Collection Names (FQCN) for all modules.
-- Scope `become` to individual tasks rather than entire plays.
-- Comments must explain rationale rather than obvious mechanics.
+- Set `become` on tasks, never on the play.
+- A comment says why, not what.
 
 ## Reporting Bugs and Security Issues
 
-- For bug reports and feature requests, open a GitHub issue using the provided templates.
-- For security vulnerabilities, do not open a public issue. Follow the instructions in [SECURITY.md](SECURITY.md).
+Use the GitHub issue templates for bugs and features. Never open a public issue for a security vulnerability: follow [SECURITY.md](SECURITY.md).
 
 All contributions are subject to the [MIT License](LICENSE).

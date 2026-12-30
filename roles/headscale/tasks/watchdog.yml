@@ -1,15 +1,12 @@
 ---
-# Deterministic on-host self-heal for headscale reachability.
-# The operator's remote-SSH path is tailnet-only -> depends on headscale, so an
-# upgrade that breaks headscale while the operator is off-LAN can only be
-# recovered by something running ON the host. This is that something.
+# Remote access to the host goes through the tailnet, so when Headscale is down only
+# something on the host can repair it.
 
 - name: Watchdog — install self-heal script
   become: true
   ansible.builtin.template:
     src: headscale-watchdog.sh.j2
-    # /usr/local/bin is bin_t — a system oneshot can exec it. (Under a
-    # container-labeled config dir it would be container_file_t -> 203/EXEC.)
+    # bin_t, so systemd can run it. A container_file_t file fails with 203/EXEC.
     dest: /usr/local/bin/headscale-watchdog.sh
     owner: root
     group: root

@@ -22,9 +22,7 @@ jobs:
       - name: Install Galaxy collections
         run: ansible-galaxy collection install -r requirements.yml
       - name: Create a dummy vault password file
-        # ansible.cfg names .vault_pass, which is gitignored. Nothing tracked
-        # is vault-encrypted, so the value is never used — the file only has
-        # to exist for ansible-playbook to start.
+        # ansible.cfg needs the file to exist. Nothing tracked is encrypted with it.
         run: echo ci-dummy > .vault_pass
       - name: Playbook syntax check
         run: |

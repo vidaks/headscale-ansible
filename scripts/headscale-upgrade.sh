@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# headscale-upgrade.sh — check/apply Headscale (+headscale-ui) image upgrades
+# headscale-upgrade.sh — check and apply upgrades of the pinned Headscale image
 # Inputs:  args --apply (default report-only), --check VERSION, --json,
 #          --skip-wait, --help
 # Outputs: an upgrade report on stdout; on --apply, edits the role default pin,
@@ -7,22 +7,17 @@
 # Exits:   0 success / nothing to do, 1 failed or held, 2 misuse
 # Env:     RELEASE_GATE (default ../plexarr/scripts/release-gate.sh)
 #
-# Headscale is a container image pinned in roles/headscale/defaults/main.yml,
-# not a DNF package — upgrading means bumping the pin and re-running Ansible.
-# Headscale is pre-1.0: config schema and DB migrations break across MINOR
-# versions and migrations run automatically on container start and are NOT
-# reversible. So auto-apply is confined to PATCH releases within the current
-# minor (image rollback is safe there); a new minor/major is only ever
-# surfaced for manual review, never deployed unattended.
+# Headscale is pre-1.0: a minor version can change the config schema, and it migrates the
+# database on container start, which cannot be undone. So --apply installs only patch releases
+# of the current minor version. A new minor or major version is reported for manual review and
+# never deployed.
 #
-# plexarr holds the 7-day wait and the malware scan for every image on this host.
-# Its daily check runs this script with --json, which also records which digest
-# each tag points at. A digest that was not seen on enough days is not offered.
+# plexarr holds the 7-day wait and the malware scan for every image on this host. Its daily
+# check runs this script with --json, which also records the digest of each tag. A digest
+# that was not seen on enough days is not offered.
 set -euo pipefail
 
-# Run as the invoking user, not root: we use your gh auth for release lookups
-# and your Ansible config; the playbook escalates via `become`/sudo itself,
-# and the one local root op (DB backup) is wrapped in sudo.
+# Root has neither your gh login nor your Ansible setup. The script calls sudo where needed.
 if [[ $EUID -eq 0 ]]; then
     echo "ERROR: run as your regular user, not with sudo (uses your gh auth + Ansible)." >&2
     exit 2
@@ -62,18 +57,12 @@ if { $APPLY && $JSON; } || { [[ -n "$CHECK" ]] && { $APPLY || $JSON; }; }; then
     exit 2
 fi
 
-# ── Component table ────────────────────────────────────────
-# track_mode:
-#   minor  — pre-1.0 semver; auto target = highest PATCH in current minor,
-#            new minors/majors surfaced for manual review (migration risk).
-#   latest — calver/static asset (no schema, no migration); auto = newest.
-# version_var holds a BARE version string in defaults (image repo is separate).
-# digest_var is the index digest of that version. The two always move together,
-# because Podman pulls by the digest and ignores the tag.
-#
-# headscale-ui is intentionally absent: its headscale_ui_* defaults are unused
-# scaffolding (no task/template consumes them, no quadlet installed). Add it
-# back here with track_mode=latest only once the role actually deploys it.
+# ── Component table ──
+# TRACK_MODE minor: --apply takes the highest patch of the current minor, the rest is for
+# manual review. latest: --apply takes the newest version, for an image without a database.
+# The version and the digest always move together, because Podman pulls by the digest and
+# ignores the tag.
+# headscale-ui is absent because the role does not deploy it.
 declare -A GH_REPO=(     [headscale]="juanfont/headscale" )
 declare -A VERSION_VAR=( [headscale]="headscale_version" )
 declare -A DIGEST_VAR=(  [headscale]="headscale_digest" )
@@ -81,7 +70,7 @@ declare -A IMAGE_VAR=(   [headscale]="headscale_image" )
 declare -A TRACK_MODE=(  [headscale]="minor" )
 COMPONENTS=(headscale)
 
-# ── Helpers ────────────────────────────────────────────────
+# ── Helpers ──
 # Prints only the answer that succeeded: gh writes the body of an error to stdout.
 retry() {
     local n=0 out
@@ -89,17 +78,16 @@ retry() {
     printf '%s\n' "$out"
 }
 
-# Recent stable release tags (prereleases/drafts excluded), v-stripped, desc.
+# Stable releases without the v, newest first.
 list_versions() {
     retry gh api "repos/$1/releases?per_page=100" \
         --jq '.[] | select(.prerelease==false and .draft==false) | .tag_name' 2>/dev/null \
         | sed 's/^v//' | grep -E '[0-9]' | sort -rV || true
 }
 
-# Read a bare quoted "var: \"value\"" pin from the defaults file.
 get_pin() { grep -E "^$1:" "$DEFAULTS_FILE" | sed 's/[^"]*"\([^"]*\)".*/\1/'; }
 
-# Replace a bare-string pin, then verify; revert and fail if it didn't take.
+# Restores the old value and fails if the new one did not take.
 set_pin() {
     local var="$1" new="$2" before after esc
     before=$(get_pin "$var")
@@ -148,7 +136,7 @@ track_regex() { local mm; mm=$(echo "$1" | grep -oE '^[0-9]+\.[0-9]+'); printf '
 # True if A sorts strictly above B.
 ver_gt() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$2" "$1" | sort -rV | head -1)" == "$1" ]]; }
 
-# ── Preflight ──────────────────────────────────────────────
+# ── Preflight ──
 tools=(gh jq skopeo python3)
 if $APPLY; then tools+=(ansible-playbook); fi
 for t in "${tools[@]}"; do
@@ -162,7 +150,7 @@ done
 [[ -f "$DEFAULTS_FILE" ]] || { echo "ERROR: defaults not found: $DEFAULTS_FILE" >&2; exit 2; }
 gh auth status >/dev/null 2>&1 || { echo "ERROR: 'gh' is not authenticated (gh auth login)." >&2; exit 2; }
 
-# ── One version that the operator installs by hand ─────────
+# ── One version that the operator installs by hand ──
 declare -A CUR AUTO REVIEW CHOICE REVIEW_CHOICE
 if [[ -n "$CHECK" ]]; then
     c=headscale
@@ -186,7 +174,7 @@ if [[ -n "$CHECK" ]]; then
     exit 0
 fi
 
-# ── Resolve each component: current / auto-target / manual-review ──
+# ── Find the versions of each component ──
 for c in "${COMPONENTS[@]}"; do
     cur=$(get_pin "${VERSION_VAR[$c]}")
     CUR[$c]="$cur"
@@ -239,7 +227,7 @@ if $JSON; then
     exit 0
 fi
 
-# ── Report ─────────────────────────────────────────────────
+# ── Report ──
 echo "Headscale upgrade check — $(date '+%Y-%m-%d %H:%M')"
 echo "Repo: $REPO_DIR"
 echo
@@ -256,7 +244,6 @@ for c in "${COMPONENTS[@]}"; do
     echo "Waiting: $c $(jq -r .tag <<<"${CHOICE[$c]}"): $(choice_text "${CHOICE[$c]}")."
 done
 
-# Manual-review guidance (new minor/major — migration risk, not auto-applied).
 review_any=false
 for c in "${COMPONENTS[@]}"; do [[ -n "${REVIEW[$c]:-}" ]] && review_any=true; done
 if $review_any; then
@@ -273,7 +260,6 @@ if $review_any; then
     done
 fi
 
-# ── Decide what --apply would touch (in-track only) ────────
 declare -a TO_APPLY=()
 for c in "${COMPONENTS[@]}"; do [[ -n "${AUTO[$c]:-}" ]] && TO_APPLY+=("$c"); done
 
@@ -290,9 +276,7 @@ if ! $APPLY; then
     exit 0
 fi
 
-# ── Apply ──────────────────────────────────────────────────
-# site.yml deploys the whole role (no granular tags), so all eligible pins go
-# in one deploy, gated by one verify, rolled back together on failure.
+# ── Apply ──
 cd "$REPO_DIR"
 
 declare -A NEW_DIGEST
@@ -307,8 +291,7 @@ for c in "${TO_APPLY[@]}"; do
     fi
 done
 
-# Best-effort DB snapshot before touching headscale itself. Cheap insurance;
-# even a patch deploy restarts the container and replays any pending migration.
+# A patch release can also run a migration. Best effort.
 if printf '%s\n' "${TO_APPLY[@]}" | grep -qx headscale; then
     data_dir=$(get_pin headscale_data_dir); data_dir="${data_dir:-/mnt/config/headscale/data}"
     db="$data_dir/db.sqlite"

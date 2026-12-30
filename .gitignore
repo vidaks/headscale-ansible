@@ -5,7 +5,7 @@ AGENTS.md
 __pycache__/
 *.pyc
 
-# Environment-specific — never committed.
+# Site-specific, never committed.
 inventory.ini
 group_vars/**/*.yml
 host_vars/**/*.yml

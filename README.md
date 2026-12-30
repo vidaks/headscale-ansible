@@ -4,25 +4,20 @@
 [![CI](https://github.com/vidaks/headscale-ansible/actions/workflows/ci.yml/badge.svg)](https://github.com/vidaks/headscale-ansible/actions/workflows/ci.yml)
 [![ansible-core](https://img.shields.io/badge/ansible--core-2.15%2B-blue.svg)](https://docs.ansible.com/)
 
-This Ansible role deploys [Headscale](https://headscale.net/) as a rootful Podman Quadlet on Fedora Server behind a Traefik reverse proxy. Headscale provides an open-source coordination server for Tailscale clients. It manages WireGuard public keys and network policies while client VPN tunnels remain direct and peer-to-peer.
+This Ansible role deploys [Headscale](https://headscale.net/), a self-hosted coordination server for Tailscale clients, as a rootful Podman Quadlet on Fedora Server behind a Traefik reverse proxy. Headscale manages WireGuard public keys and network policies. The VPN tunnels themselves run between the clients, not through this server.
 
-The host executing this role acts as the control plane only. It does not join the tailnet as a client device.
+The host is the control plane only and must not join the tailnet as a client.
 
 ## Features
 
-- **Hardened Podman Quadlet**: Runs containerized with `ReadOnly`, `DropCapability=all`, `NoNewPrivileges`, non-root execution (UID 65532), and memory limits.
-- **Traefik Integration**: Generates dynamic routing configuration using the `h2c://` scheme to preserve gRPC protocol traffic across the proxy.
-- **Health-Gated Deploys**: Snapshots the SQLite database before version updates and tests health endpoints after restarts. Reverts automatically to the previous image if health checks fail.
-- **Self-Healing Watchdog**: Runs a local systemd timer to verify external availability and execute recovery steps without manual intervention.
-- **Firewall Isolation**: Enforces mangle PREROUTING rules in nftables to drop direct traffic from outside the container network, keeping the backend behind the proxy.
-- **Routing Stability**: Snapshots default routing tables and `/etc/resolv.conf` before execution and validates them after apply.
-- **Safe Upgrades**: Includes an upgrade helper script that reports new releases and automates patch updates safely.
-- **Idempotency**: Guarantees zero changes on repeated playbook runs.
+- **Hardened container**: `ReadOnly`, `DropCapability=all`, `NoNewPrivileges`, UID 65532 and a memory limit.
+- **Traefik route**: writes a dynamic configuration file. Traefik terminates TLS and forwards plain HTTP, including the protocol upgrade that Tailscale clients use.
+- **No side effects on the host network**: the role stops with an error if the default route or `/etc/resolv.conf` changed during the run.
 
 ## Prerequisites
 
 - Fedora Server with Podman and firewalld.
-- Traefik configured to watch a dynamic configuration directory, with valid TLS certificates for your domain.
+- Traefik with a file provider that watches a directory, an entry point named `websecure`, and valid TLS certificates for your domain. The file provider must define the middlewares `crowdsec`, `rate-limit` and `security-headers`, because the route uses them.
 - A public or private DNS record pointing your Headscale domain to the host.
 
 ## Quick Start
@@ -34,6 +29,8 @@ ansible-galaxy collection install -r requirements.yml
 ```
 
 ### 2. Configure vault password
+
+`ansible.cfg` names this file, so it must exist. The role itself needs no secret. Encrypt any that you add in `group_vars/all/vault.yml`.
 
 ```bash
 umask 077
@@ -64,15 +61,9 @@ headscale_traefik_dynamic_dir: "/path/to/traefik/dynamic"
 headscale_admin_user: "admin"
 ```
 
-All inventory files, variables, and vault credentials remain gitignored to keep sensitive network details out of version control.
+`inventory.ini`, `group_vars/` and `.vault_pass` are gitignored. Keep real domains and addresses there.
 
-### 5. Create empty vault file
-
-```bash
-ansible-vault create group_vars/all/vault.yml
-```
-
-### 6. Run playbook
+### 5. Run playbook
 
 ```bash
 ansible-playbook site.yml --check --diff
@@ -85,7 +76,7 @@ The second run must report `changed=0`.
 
 ## Client Onboarding
 
-Headscale generates its own device credentials using pre-authenticated keys. All server administrative commands execute inside the container:
+Devices join with a pre-auth key. Run all Headscale commands inside the container:
 
 ```bash
 sudo podman exec headscale headscale <command>
@@ -93,18 +84,16 @@ sudo podman exec headscale headscale <command>
 
 ### Add a user
 
-Create a user account to manage devices:
-
 ```bash
-sudo podman exec headscale headscale users list
 sudo podman exec headscale headscale users create alice --email alice@example.com
+sudo podman exec headscale headscale users list
 ```
 
-Note the numeric user ID returned by `users list`. Key generation commands use this ID.
+Note the numeric ID in the list. The key commands use it.
 
 ### Generate a pre-auth key
 
-Generate a single-use authentication key valid for 24 hours:
+This key works once, within 24 hours:
 
 ```bash
 sudo podman exec headscale headscale preauthkeys create --user 1 --expiration 24h
@@ -126,8 +115,6 @@ sudo podman exec headscale headscale preauthkeys expire --id 5
 ```
 
 ### Connect a client device
-
-Configure client software to use your self-hosted server:
 
 - **Linux**:
   ```bash
@@ -152,7 +139,7 @@ sudo podman exec headscale headscale nodes list
 
 ## Role Variables
 
-Authoritative defaults and descriptions are documented in [defaults/main.yml](roles/headscale/defaults/main.yml).
+[defaults/main.yml](roles/headscale/defaults/main.yml) lists every variable.
 
 ### Required Variables
 
@@ -169,90 +156,89 @@ Authoritative defaults and descriptions are documented in [defaults/main.yml](ro
 
 | Variable | Default | Description |
 |---|---|---|
-| `headscale_version` | `0.29.3` | Container image tag. |
-| `headscale_digest` | index digest of that tag | Podman pulls by this digest and ignores the tag. |
-| `headscale_image` | `ghcr.io/juanfont/headscale` | Container image repository. |
 | `headscale_host_port` | `8080` | Port published on `headscale_host_ip`. |
-| `headscale_metrics_host_port` | `9091` | Prometheus metrics port bound to `127.0.0.1`. |
+| `headscale_metrics_host_port` | `9091` | Prometheus metrics port on `127.0.0.1`. |
 | `headscale_config_dir` | `/mnt/config/headscale` | Host path for configuration files. |
 | `headscale_data_dir` | `/mnt/config/headscale/data` | Host path for SQLite database storage. |
 | `headscale_magic_dns` | `false` | Enables MagicDNS support. |
-| `headscale_dns_global_nameservers` | `[1.1.1.1, 1.0.0.1]` | Upstream DNS resolvers pushed to clients. |
+| `headscale_dns_global_nameservers` | `[1.1.1.1, 1.0.0.1]` | DNS resolvers pushed to clients. Must not be empty, or Headscale does not start. |
 | `headscale_dns_extra_records` | `[]` | Extra DNS records served to tailnet devices. |
-| `headscale_trusted_network` | `10.88.0.0/16` | Subnet permitted to access the backend port directly. |
-| `headscale_trusted_proxy_networks` | `[]` | Additional subnets permitted for multi-homed proxy setups. |
-| `headscale_watchdog_enabled` | `true` | Installs and activates the reachability watchdog timer. |
-| `headscale_container_uid` | `65532` | UID used for container execution and file permissions. |
+| `headscale_trusted_proxy_networks` | `[]` | More subnets that may reach the backend port, for a proxy with several networks. |
+| `headscale_watchdog_enabled` | `true` | Runs the watchdog timer. |
 
 ## Deploys and Rollback
 
-Playbook execution manages service updates safely:
+1. The role records the running image, pulls the pinned one and checks that its version matches `headscale_version`.
+2. It writes the configuration, the unit, the firewall rules and the Traefik route.
+3. When the unit changed, it copies the SQLite database to `db.sqlite.pre-upgrade` in `headscale_data_dir`. A failed copy does not stop the deploy.
+4. It restarts Headscale if the configuration, the ACL or the unit changed, and checks the internal and external health endpoints.
+5. When a check fails, it restores the previous image and restarts, and the play ends with an error.
 
-1. Captures the active container image identifier before making changes.
-2. Creates an online SQLite database backup before pulling new image versions.
-3. Renders updated configuration and restarts the container unit.
-4. Executes internal and external health checks.
-5. If health checks fail, the rescue block restores the previous image, restarts the service, and reports the error.
+The rollback covers the image only. A migrated database can be unreadable for the previous image. Then restore `db.sqlite.pre-upgrade` with the commands in the error message. Do this before you run `site.yml` again, because the next run can overwrite that copy. If the image did not change, a bad configuration or ACL file stays in place and the play reports that Headscale may be down.
 
 ## Self-Healing Watchdog
 
-The `headscale-watchdog.timer` unit triggers every 2 minutes to verify external service reachability.
+`headscale-watchdog.timer` checks the external health endpoint every 2 minutes. The script needs no external service. When the endpoint does not answer, the action depends on the cause:
 
-The script runs locally and depends on no external services. If the endpoint becomes unreachable, the watchdog classifies the failure:
+- **Host network, WAN or TLS certificate**: it sends an alert and restarts nothing, because a restart cannot repair these.
+- **Headscale is stopped or unhealthy**: it restarts Headscale.
+- **Container routing**: it reloads the container network rules, then restarts Traefik if `headscale_watchdog_traefik_restart_enabled` is set, then restarts Headscale. It stops as soon as the endpoint answers.
 
-- Host connectivity issues and TLS certificate errors are reported without restarting containers, avoiding loops caused by network link loss.
-- Container routing or bridge failures trigger sequential recovery steps: reloading container firewall rules, optionally restarting the proxy, and restarting Headscale.
-- Bounded retry limits prevent flapping by limiting repair attempts to 3 times per hour.
+After 3 repairs in an hour, the watchdog allows one repair every 15 minutes. It repairs nothing during a deploy.
 
 ## Trusted Network Scope
 
-The nftables mangle PREROUTING rule in `firewall.yml` drops traffic directed to `headscale_host_ip:headscale_host_port` from outside `headscale_trusted_network`.
+The rule in `firewall.yml` drops traffic to `headscale_host_ip:headscale_host_port` from outside `headscale_trusted_network`, so LAN and WAN clients must use the proxy.
 
-By default, `headscale_trusted_network` permits the container bridge subnet (`10.88.0.0/16`). Netavark assigns dynamic IP addresses to containers on restart. Allowing the bridge subnet prevents startup failures caused by IP address changes, while completely blocking direct access from external LAN and WAN clients.
+The default is the whole container bridge (`10.88.0.0/16`), because the proxy can get a new address when it restarts. Every container on that bridge can therefore reach the backend without the proxy. This is an accepted risk: a rule for one address needs a fixed proxy address, which can collide with an address that another container already has.
+
+The role removes old `headscale_trusted_proxy_networks` exceptions, but not an old DROP rule. After you change the address, the port or `headscale_trusted_network`, remove the old rule from the runtime and the permanent configuration with `firewall-cmd --direct --remove-rule`.
 
 ## Upgrades
 
-Check for updates or apply patch releases:
-
 ```bash
-scripts/headscale-upgrade.sh           # Check available versions
-scripts/headscale-upgrade.sh --apply   # Apply verified patch updates
+scripts/headscale-upgrade.sh           # report new releases
+scripts/headscale-upgrade.sh --apply   # install patch releases
 ```
 
-A new image waits 7 days from the first daily check that saw its digest, and `--apply` scans it for malware advisories before the pin moves. A scan that cannot finish stops the upgrade. `--skip-wait` skips the wait, not the scan: use it only for a security fix that an independent advisory confirms. The wait and the scan come from `scripts/release-gate.sh` in the plexarr repository. The daily check there also runs this script with `--json`, because the days count only when something looks up the digest each day. The script uses `../plexarr/scripts/release-gate.sh`. Set `RELEASE_GATE` to the path of that file when it is somewhere else. The Ansible role does not use `release-gate.sh`.
+The script needs `gh` (logged in), `jq`, `skopeo` and `python3`, and `scripts/release-gate.sh` from the plexarr repository. It looks for that file in `../plexarr/scripts/`. Set `RELEASE_GATE` to its path when it is somewhere else.
 
-Because Headscale database migrations are forward-only, minor and major updates require manual verification. Review upstream release notes, create a database snapshot, and run `scripts/headscale-upgrade.sh --check <version>`. The script enforces the same wait and scan, and prints `headscale_version` and `headscale_digest` for the new version. Update both, and run the deployment loop. The role stops before it touches the running service when the version and the digest do not match.
+A new image waits 7 days from the first daily check that saw its digest. The daily check in plexarr runs this script with `--json`, because the days count only when something looks up the digest each day. `--apply` also scans the image for malware advisories before the pin moves, and a scan that cannot finish stops the upgrade. `--skip-wait` skips the wait, not the scan: use it only for a security fix that an independent advisory confirms. The Ansible role does neither check, so a pin that you edit by hand skips both without a warning.
+
+Database migrations are forward-only, so `--apply` never installs a minor or major version. To install one by hand:
+
+1. Read the upstream release notes and copy the database.
+2. Run `scripts/headscale-upgrade.sh --check <version>`. It applies the same wait and scan, and prints the new `headscale_version` and `headscale_digest`.
+3. Set both in `roles/headscale/defaults/main.yml`. When they do not match, the role stops before it touches the running service.
+4. Run the commands in [Run playbook](#5-run-playbook).
 
 ## Verification
-
-Run read-only verification checks at any time:
 
 ```bash
 ansible-playbook verify.yml
 ```
 
-The playbook validates that:
+The playbook changes nothing and can run at any time. It checks that:
+
 - The Headscale container is active.
 - Internal `/health` returns HTTP 200.
 - External `headscale_server_url/health` returns HTTP 200.
 - Traefik dynamic routing files exist.
-- System routing tables and `/etc/resolv.conf` remain unmodified.
+
+`site.yml` runs the same checks, and also compares the default route and `/etc/resolv.conf` with their state before the run.
 
 ## Removal
-
-To remove Headscale:
 
 ```bash
 sudo systemctl disable --now headscale-watchdog.timer
 sudo rm /etc/systemd/system/headscale-watchdog.{service,timer} /usr/local/bin/headscale-watchdog.sh
 sudo systemctl stop headscale
-sudo systemctl disable headscale
 sudo rm /etc/containers/systemd/headscale.container
 sudo systemctl daemon-reload
 sudo rm <headscale_traefik_dynamic_dir>/headscale.yml
 ```
 
-Configuration files and database state in `/mnt/config/headscale` remain on disk until deleted manually.
+List the firewall rules with `sudo firewall-cmd --permanent --direct --get-rules ipv4 mangle PREROUTING`, and remove those for the Headscale port with `--remove-rule`, with and without `--permanent`. The configuration and the database in `headscale_config_dir` and the watchdog state in `/var/lib/headscale-watchdog` stay on disk until you delete them.
 
 ## Contributing
 

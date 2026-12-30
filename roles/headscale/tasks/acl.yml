@@ -7,6 +7,5 @@
     owner: "65532"
     group: "65532"
     mode: "0600"
-  # No notify — see config.yml. The restart is an explicit rescuable task gated on
-  # this register.
+  # No notify: see handlers/main.yml.
   register: headscale_acl_render

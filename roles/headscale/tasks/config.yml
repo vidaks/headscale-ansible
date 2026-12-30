@@ -7,7 +7,5 @@
     owner: "65532"
     group: "65532"
     mode: "0600"
-  # No notify: the restart is an EXPLICIT, rescuable task in main.yml gated on this
-  # register (see there). A handler restart fires during flush_handlers, whose
-  # failure is NOT caught by the rollback rescue.
+  # No notify: see handlers/main.yml.
   register: headscale_config_render

@@ -1,6 +1,6 @@
 # Traefik dynamic configuration for Headscale — managed by Ansible (headscale role).
 # Traefik hot-reloads this file; no Traefik restart needed on changes.
-# Changes require: ansible-playbook headscale/site.yml --tags headscale,traefik
+# Changes require: ansible-playbook site.yml --tags headscale,traefik
 
 http:
   routers:
@@ -21,6 +21,6 @@ http:
       loadBalancer:
         passHostHeader: true
         servers:
-          # HTTP/1.1 — TS2021 uses WebSocket (Upgrade header), not gRPC.
-          # Traefik handles the WebSocket upgrade transparently.
+          # HTTP/1.1 — TS2021 uses an HTTP Upgrade header, not gRPC.
+          # Traefik handles the upgrade transparently.
           - url: "http://{{ headscale_host_ip }}:{{ headscale_host_port }}"

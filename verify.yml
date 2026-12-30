@@ -1,7 +1,5 @@
 ---
-# Read-only verification. Must never change system state.
-# Safe to run standalone: ansible-playbook verify.yml
-
+# Read-only: must never change system state.
 - name: Verify Headscale posture
   hosts: headscale_nodes
   gather_facts: true

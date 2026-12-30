@@ -1,29 +1,11 @@
 ---
-# Restrict direct access to the headscale container port.
+# Drops packets to the published port from outside headscale_trusted_network, so LAN
+# devices cannot bypass the proxy. Only mangle PREROUTING (priority -150) works: netavark's
+# DNAT (-100) rewrites the port before a firewalld zone rule sees it.
+# Check the live rule with `nft list table ip mangle`.
 #
-# Standard firewalld rich rules run post-DNAT (filter priority +10) and cannot
-# match on the original destination port once netavark has rewritten it (DNAT
-# priority -100). The only effective hook is mangle PREROUTING, nft `priority
-# mangle` == -150, which runs before DNAT and can match on the original
-# daddr:dport. Verify with `nft list table ip mangle`: the DROP carries the live
-# counter there. Do not read -140 for this rule (what this comment said until
-# 2026-08-16) — that is `mangle + 10`, a chain inside `table inet firewalld`
-# holding no rule of ours. The exact number matters only when ordering another
-# rule against this one, which is why it is stated rather than approximated.
-#
-# The rule drops traffic from any source outside headscale_trusted_network
-# (the container bridge) to headscale_host_ip:headscale_host_port, preventing
-# LAN devices from bypassing Traefik and CrowdSec.
-#
-# The exception is deliberately the WHOLE bridge subnet, not a proxy-only /32 —
-# a reviewed, accepted residual risk. See defaults/main.yml
-# (headscale_trusted_network) and README "Trusted-network scope".
-#
-# IPv4-only by design. The Quadlet PublishPort uses an IPv4 literal
-# (headscale_host_ip), so the container only listens on IPv4 — there is no
-# IPv6 listener to bypass. preflight.yml asserts headscale_host_ip is IPv4 to
-# keep this invariant true. If the binding is ever changed to dual-stack, an
-# equivalent ipv6 mangle rule must be added here.
+# IPv4 only, because the port is published on an IPv4 address. A dual-stack binding needs
+# an equivalent ipv6 rule here.
 
 - name: Firewall — check if mangle rule already exists (runtime)
   become: true
@@ -71,10 +53,8 @@
   when: headscale_fw_permanent_check.rc != 0
   changed_when: true
 
-# Higher-priority (9 < 10) RETURN exceptions for additional trusted source
-# networks — evaluated before the DROP above. Empty by default, so this is a
-# no-op unless headscale_trusted_proxy_networks is set (e.g. a multi-homed
-# proxy that may egress toward the host from a secondary container network).
+# Priority 9 runs before the DROP at 10. For a proxy that reaches the host from a second
+# container network.
 
 - name: Firewall — check if proxy-network exception exists (runtime)
   become: true
@@ -126,17 +106,8 @@
   when: item.rc != 0
   changed_when: true
 
-# The add tasks above are add-only: de-listing a subnet from
-# headscale_trusted_proxy_networks left its RETURN exception live forever
-# (found 2026-07-04 when a de-listed subnet's stale exception outlived its
-# entry). Reconcile: enumerate the live priority-9 RETURN
-# exceptions for THIS daddr:dport (the -d filter keeps rules owned by any
-# other deployment out of the sweep) and remove any whose source is no
-# longer listed. Steady state (nothing to remove) is an empty loop →
-# changed=0. The get-rules line format is `9 -p tcp -d <ip> --dport <port>
-# -s <cidr> -j RETURN` — the leading priority token slots directly after
-# PREROUTING in the remove command. The DROP rule sits at priority 10 with
-# `! -s`, so the `^9 ` + `-j RETURN` selection can never touch it.
+# Removes exceptions that are no longer listed. The -d and --dport filters leave the rules
+# of other deployments alone, and `^9 ` with `-j RETURN` never matches the DROP at 10.
 - name: Firewall — enumerate proxy-network exceptions (runtime)
   become: true
   ansible.builtin.command: firewall-cmd --direct --get-rules ipv4 mangle PREROUTING

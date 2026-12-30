@@ -13,10 +13,8 @@ Report security vulnerabilities privately rather than in public issues:
 
 ## Security Architecture
 
-This role deploys a Tailscale coordination server and controls access to its backend.
-
-- Credential Protection: Pre-authenticated keys and tokens are credentials. Assign short expirations, revoke unused keys, and never share keys in issues or logs. Keep secrets encrypted in `group_vars/all/vault.yml`.
-- Git Hygiene: Keep sensitive hostnames, domain names, IP addresses, and vault passwords in gitignored files (`group_vars/`, `inventory.ini`, `.vault_pass`). Tracked repository files contain placeholders only.
-- Network Isolation: The container port is firewalled via nftables mangle PREROUTING rules. Direct access from external networks is dropped before DNAT, requiring all external client traffic to enter via the reverse proxy.
-- Privileged Operations: The self-healing watchdog and rollback mechanisms perform container restarts. Review watchdog scripts and configuration options before enabling optional restart stages.
-- Migration Safeguards: Database migrations run forward-only. Create database backups before applying minor or major updates.
+- Credentials: Give pre-auth keys a short lifetime, expire unused keys, and never paste a key in an issue or a log. Keep secrets encrypted in `group_vars/all/vault.yml`.
+- Git: Keep hostnames, domain names, IP addresses and the vault password in gitignored files (`group_vars/`, `inventory.ini`, `.vault_pass`). Tracked files contain placeholders only.
+- Network isolation: An nftables mangle PREROUTING rule drops direct traffic to the container port before DNAT, so clients must use the reverse proxy. Containers on the trusted bridge can still reach the port.
+- Root: The watchdog runs as root and restarts containers. Read the script before you turn on `headscale_watchdog_traefik_restart_enabled`.
+- Migrations: Database migrations are forward-only. Copy the database before a minor or major upgrade.

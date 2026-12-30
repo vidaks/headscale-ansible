@@ -11,4 +11,3 @@
     # a running Traefik container cannot read until a restart relabels its mount.
     setype: container_file_t
     selevel: s0
-  # Traefik hot-reloads the directory; no Traefik restart required.

@@ -1,5 +1,5 @@
 ---
-# Post-apply verification. Safe to run standalone via verify.yml.
+# verify.yml also runs this on its own, so nothing here may change state.
 
 - name: Verify — check headscale container is running
   become: true
@@ -25,10 +25,8 @@
     status_code: 200
     timeout: 10
   register: headscale_health
-  # Retry: a Quadlet start job completes at conmon-start, NOT app-ready — headscale
-  # may still be running its startup DB migration or a Traefik blip may be in
-  # flight. Without this, a single-shot probe converts a transient into a spurious
-  # verify failure → a needless (and on a version bump, dangerous) rollback.
+  # systemd reports the unit started before Headscale is ready, and one failed probe
+  # would start a rollback.
   until: headscale_health is succeeded
   retries: 12
   delay: 5
@@ -56,8 +54,6 @@
     status_code: 200
     timeout: 15
   register: headscale_ext_health
-  # Same rationale as the local probe above — tolerate app-not-ready-yet lag so a
-  # transient doesn't spuriously trip the rollback.
   until: headscale_ext_health is succeeded
   retries: 12
   delay: 5
@@ -72,9 +68,7 @@
   check_mode: false
 
 - name: Verify — assert default route unchanged
-  # When run standalone, headscale_pre_default_route is unset so the default
-  # resolves to the current value — assertion always passes. Pre/post drift
-  # detection only works when site.yml runs preflight.yml first.
+  # Compares only after preflight.yml in site.yml. With verify.yml alone it always passes.
   ansible.builtin.assert:
     that:
       - headscale_post_route.stdout | from_json == headscale_pre_default_route | default(headscale_post_route.stdout | from_json)
@@ -91,7 +85,7 @@
   check_mode: false
 
 - name: Verify — assert resolv.conf checksum unchanged
-  # Same standalone caveat as the route check above.
+  # Always passes with verify.yml alone, like the route check above.
   ansible.builtin.assert:
     that:
       - headscale_post_resolv.stat.checksum == (headscale_pre_resolv_checksum | default(headscale_post_resolv.stat.checksum))
