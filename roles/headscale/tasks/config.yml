@@ -4,8 +4,8 @@
   ansible.builtin.template:
     src: config.yaml.j2
     dest: "{{ headscale_config_dir }}/config.yaml"
-    owner: "65532"
-    group: "65532"
+    owner: "{{ headscale_container_uid }}"
+    group: "{{ headscale_container_gid }}"
     mode: "0600"
   # No notify: see handlers/main.yml.
   register: headscale_config_render
