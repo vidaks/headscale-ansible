@@ -6,7 +6,7 @@
 
 This Ansible role deploys [Headscale](https://headscale.net/), a self-hosted coordination server for Tailscale clients, as a rootful Podman Quadlet on Fedora Server behind a Traefik reverse proxy. Headscale manages WireGuard public keys and network policies. The VPN tunnels themselves run between the clients, not through this server.
 
-The host is the control plane only and must not join the tailnet as a client.
+Upstream does not support a Tailscale client on the machine that runs Headscale. It can cause problems with subnet routers, relay nodes and MagicDNS.
 
 ## Features
 
