@@ -201,7 +201,7 @@ scripts/headscale-upgrade.sh           # report new releases
 scripts/headscale-upgrade.sh --apply   # install patch releases
 ```
 
-The script needs `gh` (logged in), `jq`, `skopeo` and `python3`, and `scripts/release-gate.sh` from the plexarr repository. It looks for that file in `../plexarr/scripts/`. Set `RELEASE_GATE` to its path when it is somewhere else.
+The script needs `gh` (logged in), `jq`, `skopeo`, `sqlite3` and `python3`, and `scripts/release-gate.sh` from the plexarr repository. It looks for that file in `../plexarr/scripts/`. Set `RELEASE_GATE` to its path when it is somewhere else.
 
 A new image waits 7 days from the first daily check that saw its digest. The daily check in plexarr runs this script with `--json`, because the days count only when something looks up the digest each day. `--apply` also scans the image for malware advisories before the pin moves, and a scan that cannot finish stops the upgrade. `--skip-wait` skips the wait, not the scan: use it only for a security fix that an independent advisory confirms. The Ansible role does neither check, so a pin that you edit by hand skips both without a warning.
 

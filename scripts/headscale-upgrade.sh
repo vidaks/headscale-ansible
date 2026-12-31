@@ -291,16 +291,18 @@ for c in "${TO_APPLY[@]}"; do
     fi
 done
 
-# A patch release can also run a migration. Best effort.
+# A patch release can also run a migration. Best effort. A plain copy of the file would miss
+# what is still in the write-ahead log.
 if printf '%s\n' "${TO_APPLY[@]}" | grep -qx headscale; then
     data_dir=$(get_pin headscale_data_dir); data_dir="${data_dir:-/mnt/config/headscale/data}"
     db="$data_dir/db.sqlite"
     bak="$data_dir/db.sqlite.bak-$(date +%Y%m%d-%H%M%S)"
     echo
-    if sudo test -f "$db" && sudo cp -a "$db" "$bak"; then
+    if sudo test -f "$db" && sudo sqlite3 "$db" ".backup '$bak'" \
+        && sudo chown --reference="$db" "$bak" && sudo chmod --reference="$db" "$bak"; then
         echo "DB backup: $bak"
     else
-        echo "WARNING: DB backup skipped (could not read $db)" >&2
+        echo "WARNING: no complete DB backup of $db" >&2
     fi
 fi
 
