@@ -170,11 +170,11 @@ sudo podman exec headscale headscale nodes list
 
 1. The role records the running image, pulls the pinned one and checks that its version matches `headscale_version`.
 2. It writes the configuration, the unit, the firewall rules and the Traefik route.
-3. When the unit changed, it copies the SQLite database to `db.sqlite.pre-upgrade` in `headscale_data_dir`. A failed copy does not stop the deploy.
+3. When the image changes, it copies the SQLite database to `db.sqlite.pre-upgrade-<UTC time>` in `headscale_data_dir`. A failed copy does not stop the deploy. The role never deletes these copies.
 4. It restarts Headscale if the configuration, the ACL or the unit changed, and checks the internal and external health endpoints.
 5. When a check fails, it restores the previous image and restarts, and the play ends with an error.
 
-The rollback covers the image only. A migrated database can be unreadable for the previous image. Then restore `db.sqlite.pre-upgrade` with the commands in the error message. Do this before you run `site.yml` again, because the next run can overwrite that copy. If the image did not change, a bad configuration or ACL file stays in place and the play reports that Headscale may be down.
+The rollback covers the image only. A migrated database can be unreadable for the previous image. Then restore the copy that the error message names, with the commands in that message. A later run with the same bad pin copies the database again, and that newer copy can already be migrated. If the image did not change, a bad configuration or ACL file stays in place and the play reports that Headscale may be down.
 
 ## Self-Healing Watchdog
 

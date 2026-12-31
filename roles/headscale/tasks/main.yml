@@ -40,6 +40,8 @@
          if (headscale_running_image.rc == 0
              and ((':' in (headscale_running_image.stdout | default(''))) or ('@' in (headscale_running_image.stdout | default('')))))
          else '' }}
+    # One name per run, so that a run after a rollback cannot overwrite the good copy.
+    headscale_db_snapshot_path: "{{ headscale_data_dir }}/db.sqlite.pre-upgrade-{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}"
   tags: [headscale, install, configure, verify]
 
 - name: Create configuration and data directories
@@ -88,10 +90,15 @@
       ansible.builtin.command:
         cmd: >-
           sqlite3 {{ headscale_data_dir }}/db.sqlite
-          ".backup '{{ headscale_data_dir }}/db.sqlite.pre-upgrade'"
+          ".backup '{{ headscale_db_snapshot_path }}'"
+        # Without a database, sqlite3 creates an empty one that Headscale cannot write to.
+        removes: "{{ headscale_data_dir }}/db.sqlite"
       # Migrations are forward-only: this is the restore point when the prior image cannot
       # read the migrated database. Best effort, a failed snapshot does not stop the deploy.
-      when: headscale_quadlet_render is defined and headscale_quadlet_render.changed
+      when:
+        - headscale_quadlet_render is defined and headscale_quadlet_render.changed
+        - headscale_digest not in headscale_prior_image_ref
+      register: headscale_db_snapshot
       changed_when: false
       failed_when: false
 
@@ -184,12 +191,17 @@
           (got {{ headscale_rollback_verify.status | default('no response') }}).
           Headscale is likely DOWN — manual intervention required NOW:
           journalctl -u headscale; podman logs headscale. If the failed version ran a
-          forward-only schema migration, the prior binary cannot read the migrated DB
-          — restore the pre-upgrade snapshot: systemctl stop headscale ;
+          forward-only schema migration, the prior binary cannot read the migrated DB.
+          {% if headscale_db_snapshot.rc | default(1) == 0 and headscale_db_snapshot.start | default('', true) %}
+          Restore the pre-upgrade snapshot: systemctl stop headscale ;
           rm -f {{ headscale_data_dir }}/db.sqlite-wal {{ headscale_data_dir }}/db.sqlite-shm ;
-          cp -a {{ headscale_data_dir }}/db.sqlite.pre-upgrade {{ headscale_data_dir }}/db.sqlite ;
+          cp -a {{ headscale_db_snapshot_path }} {{ headscale_data_dir }}/db.sqlite ;
           chown {{ headscale_container_uid }}:{{ headscale_container_gid }} {{ headscale_data_dir }}/db.sqlite ;
           systemctl start headscale.
+          {% else %}
+          This run made no snapshot of the database. Look for an older copy in
+          {{ headscale_data_dir }}.
+          {% endif %}
           {% endif %}
 
   always:
