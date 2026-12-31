@@ -35,9 +35,6 @@ headscale_log_format: "json"
 # Tailscale's public DERP servers are always in use.
 headscale_embedded_derp_enabled: false
 
-# Not used: config.yaml.j2 turns off internal ACME, because Traefik terminates TLS.
-headscale_acme_hostname: ""
-
 headscale_magic_dns: false
 
 # Resolvers pushed to clients that accept DNS. Must not be empty: Headscale does not start
@@ -63,13 +60,6 @@ headscale_dns_extra_records: []
 # The nonroot user of the distroless image.
 headscale_container_uid: 65532
 headscale_container_gid: 65532
-
-# Not used: the role does not deploy Headscale-UI.
-headscale_ui_enabled: false
-headscale_ui_version: "2026.03.17"
-headscale_ui_image: "ghcr.io/gurucomputing/headscale-ui"
-headscale_ui_domain: ""
-headscale_ui_host_port: 3000
 
 # Self-healing watchdog.
 headscale_watchdog_enabled: true
