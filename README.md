@@ -192,7 +192,7 @@ The rule in `firewall.yml` drops traffic to `headscale_host_ip:headscale_host_po
 
 The default is the whole container bridge (`10.88.0.0/16`), because the proxy can get a new address when it restarts. Every container on that bridge can therefore reach the backend without the proxy. This is an accepted risk: a rule for one address needs a fixed proxy address, which can collide with an address that another container already has.
 
-The role removes old `headscale_trusted_proxy_networks` exceptions, but not an old DROP rule. After you change the address, the port or `headscale_trusted_network`, remove the old rule from the runtime and the permanent configuration with `firewall-cmd --direct --remove-rule`.
+When `headscale_trusted_network` or `headscale_trusted_proxy_networks` changes, the role removes the old rules for the current address and port. After you change the address or the port, remove the old rules from the runtime and the permanent configuration with `firewall-cmd --direct --remove-rule`, because the role cannot tell them from the rules of another service.
 
 ## Upgrades
 

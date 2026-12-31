@@ -123,15 +123,15 @@
        | select('match', '^9 ')
        | select('search', '-j RETURN')
        | select('search', '-d ' ~ headscale_host_ip ~ ' ')
-       | select('search', '--dport ' ~ headscale_host_port)
-       | reject('search', '-s (' ~ (headscale_trusted_proxy_networks | map('regex_escape') | join('|')) ~ ')')
+       | select('search', '--dport ' ~ headscale_host_port ~ ' ')
+       | reject('search', '-s (' ~ (headscale_trusted_proxy_networks | map('regex_escape') | join('|')) ~ ') ')
        | list
        if headscale_trusted_proxy_networks | length > 0 else
        headscale_fw_direct_rules_runtime.stdout_lines
        | select('match', '^9 ')
        | select('search', '-j RETURN')
        | select('search', '-d ' ~ headscale_host_ip ~ ' ')
-       | select('search', '--dport ' ~ headscale_host_port)
+       | select('search', '--dport ' ~ headscale_host_port ~ ' ')
        | list }}
   changed_when: true
 
@@ -150,14 +150,43 @@
        | select('match', '^9 ')
        | select('search', '-j RETURN')
        | select('search', '-d ' ~ headscale_host_ip ~ ' ')
-       | select('search', '--dport ' ~ headscale_host_port)
-       | reject('search', '-s (' ~ (headscale_trusted_proxy_networks | map('regex_escape') | join('|')) ~ ')')
+       | select('search', '--dport ' ~ headscale_host_port ~ ' ')
+       | reject('search', '-s (' ~ (headscale_trusted_proxy_networks | map('regex_escape') | join('|')) ~ ') ')
        | list
        if headscale_trusted_proxy_networks | length > 0 else
        headscale_fw_direct_rules_permanent.stdout_lines
        | select('match', '^9 ')
        | select('search', '-j RETURN')
        | select('search', '-d ' ~ headscale_host_ip ~ ' ')
-       | select('search', '--dport ' ~ headscale_host_port)
+       | select('search', '--dport ' ~ headscale_host_port ~ ' ')
+       | list }}
+  changed_when: true
+
+# A DROP with an old trusted network stays in force beside the new one. Only a rule in the
+# form that this role writes, for the current address and port, is removed. firewall-cmd
+# prints the `!` in quotes.
+- name: Firewall — remove mangle rules with an old trusted network (runtime)
+  become: true
+  ansible.builtin.command: >-
+    firewall-cmd --direct --remove-rule ipv4 mangle PREROUTING {{ item }}
+  vars:
+    headscale_fw_drop_match: "^10 -p tcp -d {{ headscale_host_ip | regex_escape }} --dport {{ headscale_host_port }} '?!'? -s "
+  loop: >-
+    {{ headscale_fw_direct_rules_runtime.stdout_lines
+       | select('match', headscale_fw_drop_match ~ '[0-9./]+ -j DROP$')
+       | reject('match', headscale_fw_drop_match ~ (headscale_trusted_network | regex_escape) ~ ' -j DROP$')
+       | list }}
+  changed_when: true
+
+- name: Firewall — remove mangle rules with an old trusted network (permanent)
+  become: true
+  ansible.builtin.command: >-
+    firewall-cmd --permanent --direct --remove-rule ipv4 mangle PREROUTING {{ item }}
+  vars:
+    headscale_fw_drop_match: "^10 -p tcp -d {{ headscale_host_ip | regex_escape }} --dport {{ headscale_host_port }} '?!'? -s "
+  loop: >-
+    {{ headscale_fw_direct_rules_permanent.stdout_lines
+       | select('match', headscale_fw_drop_match ~ '[0-9./]+ -j DROP$')
+       | reject('match', headscale_fw_drop_match ~ (headscale_trusted_network | regex_escape) ~ ' -j DROP$')
        | list }}
   changed_when: true
