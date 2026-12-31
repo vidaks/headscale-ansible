@@ -215,14 +215,15 @@ if $JSON; then
             | {current: $current, latest: $tag, status: $status, url: ($notes + $tag), summary: $summary,
                rebuild: $rebuild}
             | if $rebuild then .current += "@\($pinned | short)" | .latest += "@\($auto.digests.digest | short)" else . end;
+        def dates: {first_seen, ready_on};
         def seen: "First seen \(.first_seen), can be installed from \(.ready_on).";
         if $auto.status == "ready" then
             row("manual_update"; $auto.tag; "Install it with scripts/headscale-upgrade.sh --apply in the headscale repo."
                 + if $manual.status == "ready" then " Version \($review) is ready for review too." else "" end)
         elif $manual.status == "ready" then
             row("major_review"; $review; "New minor or major version. Its database migration cannot be undone. Start with scripts/headscale-upgrade.sh --check \($review) in the headscale repo.")
-        elif $auto.status == "waiting" then row("waiting"; $auto.tag; $auto | seen)
-        elif $manual.status == "waiting" then row("waiting"; $review; $manual | seen)
+        elif $auto.status == "waiting" then row("waiting"; $auto.tag; $auto | seen) + ($auto | dates)
+        elif $manual.status == "waiting" then row("waiting"; $review; $manual | seen) + ($manual | dates)
         else row("up_to_date"; $current; "") end'
     exit 0
 fi
